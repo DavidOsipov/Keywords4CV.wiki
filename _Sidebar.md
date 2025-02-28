@@ -1,5 +1,4 @@
 **Project Documentation**
-- [Home](Home)
-- [Description of version 2](Description-of-version-2)
+- [How script v0.24 works](How-script-v0.24-works)
 - **Archive**
-  - [Description v. 0.1](Detailed-description-on-how-Keywords4CV-0.1-works)
+  - [How script v0.1 works](How-script-v0.1-works)
