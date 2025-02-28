@@ -250,33 +250,264 @@ The script, `keywords4cv_0.24.py`, implements a sophisticated keyword extraction
     *   **3.7.1. Input Data for this Step:**
         *   `keywords`: A dictionary mapping job titles to tuples of `(original_tokens, filtered_keywords)`.
         *   `chunk`: The original chunk of job descriptions (a dictionary).
-    *   **3.7.2. Operations Performed:**
-        *   `analyzer._process_chunk(keywords, chunk)`:
-            *   `dtm, features = self._create_tfidf_matrix(list(keywords.values()))`:
-                *   Checks if `self.tfidf_vectorizer` has already been initialized.
-                *   If not initialized:
-                    *   If the total number of keywords is greater than 100,000, samples 100,000 keywords randomly.
-                    *   Creates a `TfidfVectorizer` object, configuring it with:
-                        *   `ngram_range`: From the configuration.
-                        *   `max_features`: From the configuration.
-                        *   `dtype`: `np.float32`.
-                        *   `lowercase`: `False`.
-                        *   `tokenizer`: A lambda function that simply returns the input (since the keywords are already tokenized).
-                        *   `preprocessor`: A lambda function that simply returns the input.
-                    *   `self.tfidf_vectorizer.fit(all_keywords)`: Fits the vectorizer on the (potentially sampled) keywords. This builds the vocabulary.
-                *   `dtm = self.tfidf_vectorizer.transform(combined_sets)`: Transforms the keyword sets for the current chunk into a TF-IDF matrix. This uses the vocabulary built during the `fit` step.
-                * Returns the Document-Term Matrix (`dtm`) and the feature names (`features`).
-            *   `results = list(self._calculate_scores(dtm, features, keywords, chunk))`: Calls the `_calculate_scores` function and immediately converts the generator output to a list.
-            *   `self._calculate_scores(...)`:
-                *   `dtm_coo = dtm.tocoo()`: Converts the TF-IDF matrix to a COOrdinate format, which is efficient for iterating through non-zero elements.
-                *   `job_descriptions_list = list(job_descriptions.items())`: Converts the job descriptions dictionary to a list of (title, description) pairs.
-                *   Iterates through the non-zero elements of the TF-IDF matrix using `zip(dtm_coo.row, dtm_coo.col, dtm_coo.data)`.
-                *   For each non-zero element:
-                    *   `job_index = row`, `term_index = col`, `value = data`: Gets the row (job index), column (term index), and value (TF-IDF score) from the matrix.
-                    *   Retrieves the job title and term using the indices.
-                    *   Gets `original_tokens` and `expanded_keywords` from the `keyword_sets` using the `job_index`.
-                    *   `presence = 1 if isinstance(original_tokens, list) and term in original_tokens else 0`: Calculates the frequency (presence/absence) of the term in the *original* tokens.
-                    *   `score = ...`: Calculates the final score:
-                        *   `weighting.get("tfidf_weight", 0.7) * value`: TF-IDF component.
-                        *   `+ weighting.get("frequency_weight", 0.3) * presence`: Frequency component.
-                    *   `if term_lower in self.keyword_extractor.all_skills`: Checks if the lowercase term is 
+    *   **3.7.2. Operations Performed (Continued):**
+        *   `self._calculate_scores(...)` (Continued):
+            *   `if term_lower in self.keyword_extractor.all_skills`: (Continued)
+                *   `score *= weighting.get("whitelist_boost", 1.5)`: Applies the whitelist boost if the term is in the expanded set of skills.
+            *   `job_text = job_descriptions_list[job_index][1]`: Retrieves the full job description text.
+            *   `section = self.keyword_extractor._detect_keyword_section(term, job_text)`: Determines the section of the job description where the keyword was found:
+                *   `keyword_lower = keyword.lower()`: Converts the keyword to lowercase.
+                *   `match = re.search(rf"(?i)\b{re.escape(keyword_lower)}\b", text)`: Performs a case-insensitive, whole-word search for the keyword in the job description text.
+                *   If a match is found:
+                    *   Iterates through the pre-compiled section heading regular expressions (`self._section_heading_re`).
+                    *   Finds the section heading that appears *before* the keyword match.
+                    *   Returns the name of the section (e.g., "responsibilities", "requirements").
+                *   If no match is found or no section heading is found before the keyword, returns "default".
+            *   `score *= section_weights.get(section, section_weights.get("default", 1.0))`: Applies section-specific weighting.
+            *   Creates a dictionary `result` containing:
+                *   `"Keyword"`: The term.
+                *   `"Job Title"`: The job title.
+                *   `"Score"`: The calculated score.
+                *   `"TF-IDF"`: The raw TF-IDF value.
+                *   `"Frequency"`: The presence/absence (1 or 0).
+                *   `"Category"`: The category of the keyword, determined by `self.keyword_extractor._categorize_term(term)`. This involves:
+                    *   Checking if the term is directly present in any of the category term lists (using a cached lookup).
+                    *   If not found directly, performing semantic categorization:
+                        *   Calculating the term's vector using spaCy.
+                        *   Calculating the cosine similarity between the term vector and the centroid vector of each category.
+                        *   Assigning the term to the category with the highest similarity score above a threshold.
+                *   `"In Whitelist"`: A boolean indicating whether the lowercase term is in `self.keyword_extractor.all_skills`.
+            *   `yield result`: Yields the `result` dictionary.
+        *   `df = pd.DataFrame(results)`: Creates a Pandas DataFrame from the list of `result` dictionaries.
+        *   If the DataFrame `df` is empty, returns two empty DataFrames.
+        *   `summary_chunk = df.groupby("Keyword").agg({"Score": ["sum", "mean"], "Job Title": "nunique"})`: Groups the DataFrame by "Keyword" and calculates:
+            *   The sum of the "Score" for each keyword.
+            *   The mean of the "Score" for each keyword.
+            *   The number of unique job titles ("Job Title") associated with each keyword.
+        *   `summary_chunk.columns = ["Total_Score", "Avg_Score", "Job_Count"]`: Renames the columns of the `summary_chunk` DataFrame.
+        *   `details_chunk = df`: Assigns the original DataFrame to `details_chunk`.
+        *   `return summary_chunk, details_chunk`: Returns the two DataFrames.
+    *   **3.7.3. Output Data of this Step:** A tuple containing two Pandas DataFrames:
+        *   `summary_chunk`: Contains aggregated keyword statistics (Total_Score, Avg_Score, Job_Count). The index of this DataFrame is the "Keyword".
+        *   `details_chunk`: Contains the individual keyword scores and related information (Job Title, Score, TF-IDF, Frequency, Category, In Whitelist).
+    *   **3.7.4. Storage of Intermediate Results:**
+        *   The TF-IDF vectorizer (`self.tfidf_vectorizer`) is stored as an attribute of the `OptimizedATS` object and reused across chunks.
+        *   The `summary_chunk` and `details_chunk` DataFrames are stored in memory.
+        * The category vectors (`self.category_vectors`) are stored in memory and used by the `_categorize_term` method (which uses `@lru_cache` for caching).
+    *   **3.7.5. Libraries/Modules Used (Step 7):** `sklearn.feature_extraction.text` (for `TfidfVectorizer`), `numpy`, `pandas`, `re`, `logging`, `functools` (for `lru_cache`).
+    *   **3.7.6. Computational Complexity:**
+        *   **TF-IDF Matrix Creation (`_create_tfidf_matrix`):**
+            *   Fitting the vectorizer (done only once): O(n*m), where n is the number of documents (job descriptions) used for fitting (which may be a sample) and m is the number of features (keywords), limited by `max_features`.
+            *   Transforming the data (done for each chunk): O(c*k), where c is the number of job descriptions in the chunk and k is the number of unique keywords in the chunk.
+        *   **Score Calculation (`_calculate_scores`):** O(c*k), where c is the number of job descriptions in the chunk and k is the number of unique keywords in the chunk.  The operations within the loop (calculating the score, determining the section, categorizing the term) are relatively fast, but they are performed for each keyword in each job description.
+        *   **DataFrame Operations:**
+            *   Creating the DataFrame: O(c*k).
+            *   Grouping and aggregation (`groupby().agg()`): The complexity depends on the number of unique keywords and the efficiency of the Pandas `groupby` implementation. It's generally faster than iterating through the DataFrame manually.
+        * **Category determination (_categorize_term):** The complexity depends on whether the term is found in the direct match cache. If not, it calculates the cosine similarity with each category centroid, which is O(number of categories * embedding dimension).
+
+*   **Step 8: Intermediate Saving (Optional)**
+
+    *   **3.8.1. Input Data for this Step:**
+        *   `batch_idx`: The current batch index (integer).
+        *   `summary_chunks`: A list of `summary_chunk` DataFrames (from previous chunks).
+        *   `details_chunks`: A list of `details_chunk` DataFrames (from previous chunks).
+    *   **3.8.2. Operations Performed:**
+        *   `if not self.config["intermediate_save"]["enabled"]`: Checks if intermediate saving is enabled. If not, returns immediately.
+        *   `save_interval = self.config["intermediate_save"].get("save_interval", 0)`: Gets the save interval.
+        *   `if save_interval > 0 and (i + 1) % save_interval == 0`: Checks if the current chunk index (`i` from the outer loop) is a multiple of the `save_interval`.
+        *   If the conditions are met:
+            *   Determines the file format (`format_type`) and suffix based on the configuration.
+            *   Constructs file paths for the summary and details files using `self.working_dir`, `self.run_id`, `batch_idx`, and the suffix.
+            *   Initializes an empty dictionary `checksums` to store checksums.
+            *   Defines a nested function `save_and_verify` to handle saving and checksum verification with retries:
+                *   Takes the file path, data, save function, append flag, and maximum retries as arguments.
+                *   Uses a `for` loop to retry saving up to `max_retries` times.
+                *   Calls the provided `save_func` to save the data.
+                *   Calculates the checksum of the saved file using `self._calculate_file_checksum`.
+                *   Verifies the checksum using `self._verify_single_checksum`.
+                *   If the checksum is valid, returns the checksum.
+                *   If the checksum is invalid or an exception occurs, logs a warning or error and retries.
+                *   If all retries fail, raises a `DataIntegrityError`.
+            *   Uses a `try...except` block to handle potential errors during saving.
+            *   Based on the `format_type`:
+                *   **"feather":**
+                    *   Iterates through the `summary_chunks` and `details_chunks` lists using `zip`.
+                    *   For the first chunk (`i == 0`):
+                        *   Resets the index of the DataFrames using `reset_index()`.
+                        *   Calls `save_and_verify` to save the summary and details DataFrames using `feather.write_feather`.
+                        *   Reads and stores the schema of the saved files using `pq.ParquetFile(...).schema_arrow` for subsequent appends.
+                    *   For subsequent chunks (`i > 0`):
+                        *   Resets the index of the DataFrames.
+                        *   Defines a nested function `append_to_parquet` to handle appending data to existing Parquet files:
+                            * Takes path, df, append flag, and schema.
+                            * Creates a `pa.Table` from the dataframe.
+                            * If a schema is provided, it checks for compatibility (basic field count).
+                            * Uses a `pq.ParquetWriter` with ZSTD compression (if available, otherwise SNAPPY) to append the data.
+                            * If appending fails, it creates a fallback file.
+                        *   Calls `save_and_verify` to save the summary and details chunks using `append_to_parquet`, passing the stored schema.
+                *   **"jsonl":**
+                    * Iterates through `summary_chunks` and `details_chunks`.
+                    * For the first chunk (`i == 0`):
+                        * Calls `save_and_verify` with `srsly.write_jsonl` to write the initial files. The data is converted to a generator of dictionaries.
+                    * For subsequent chunks (`i > 0`):
+                         * Calls `save_and_verify` with `srsly.write_jsonl`, setting `append=True` to append to the existing files.
+                *   **"json":**
+                    *   Concatenates all `summary_chunks` into a single DataFrame using `pd.concat`.
+                    *   Concatenates all `details_chunks` into a single DataFrame.
+                    *   Calls `save_and_verify` to save the combined DataFrames using `srsly.write_json`.  This rewrites the entire file each time.
+            *   Logs a message indicating that intermediate results have been saved.
+            *   Calls `self._save_checksum_manifest(checksums)` to save the calculated checksums to a manifest file:
+                *   Opens the `self.checksum_manifest_path` file in append mode (`"a"`).
+                *   Iterates through the `checksums` dictionary.
+                *   For each file path and checksum, writes a JSON line to the manifest file using `srsly.write_jsonl`.
+    *   **3.8.3. Output Data of this Step:** Intermediate files are written to disk in the specified format (feather, jsonl, or json) in the `working_dir`. A checksum manifest file (`checksums.jsonl`) is also written (or appended to) in the `working_dir`.
+    *   **3.8.4. Storage of Intermediate Results:** The intermediate results are stored on disk.
+    *   **3.8.5. Libraries/Modules Used (Step 8):** `pathlib`, `srsly`, `pyarrow.feather`, `pyarrow.parquet`, `pandas`, `xxhash`, `time`, `logging`.
+    *   **3.8.6. Computational Complexity:** I/O bound. The complexity depends on the size of the DataFrames, the chosen file format, and the disk I/O speed.  Feather is generally the fastest format for storing Pandas DataFrames.  JSON is the slowest, especially since it rewrites the entire file each time.  JSONL offers a good balance between speed and readability. The checksum calculation adds a small overhead.
+
+*   **Step 9: Metrics Calculation and Model Update**
+
+    *   **3.9.1. Input Data for this Step:** The `(summary_chunk, details_chunk)` tuple (two Pandas DataFrames) from Step 7.
+    *   **3.9.2. Operations Performed:**
+        *   `metrics = analyzer._calc_metrics(chunk_results)`:
+            *   Records the start time.
+            *   Calculates recall:
+                *   Creates a set of the *original* (unexpanded) lowercase skills from the `keyword_categories`.
+                *   Calculates the intersection between the set of lowercase keywords in the `summary_chunk` index and the set of original skills.
+                *   Divides the size of the intersection by the size of the original skills set.  Handles the case where the original skills set is empty to avoid division by zero.
+            *   Calculates time per job:
+                *   Calculates the elapsed time.
+                *   Divides the elapsed time by the number of rows in the `summary` DataFrame. Handles cases where `summary` is empty or has zero length.
+            *   Gets the current memory usage percentage using `psutil.virtual_memory().percent`.
+            *   Returns a dictionary: `{"recall": ..., "memory": ..., "time_per_job": ...}`.
+        *   `hit_rate = np.mean(list(self.trigram_optim.hit_rates)) if self.trigram_optim.hit_rates else 0`: Calculates the average hit rate of the trigram cache.
+        *   `new_params = self.tuner.tune_parameters(metrics, hit_rate)`:
+            *   `new_params = {"chunk_size": self._adjust_chunk_size(metrics["memory"])}`: Adjusts the chunk size based on memory usage:
+                *   If memory usage is above 80%, halves the current chunk size.
+                *   If memory usage is below 60%, doubles the current chunk size.
+                *   Otherwise, keeps the current chunk size.
+            *   Adjusts the `pos_processing` strategy based on recall and trigram hit rate:
+                *   If recall is below 0.7:
+                    *   If the trigram hit rate is below 0.5, sets `pos_processing` to "original".
+                    *   Otherwise, sets `pos_processing` to "hybrid".
+                *   If the trigram hit rate is above 0.8 and memory usage is below 60%, sets `pos_processing` to "noun_chunks".
+            *   Clamps the `chunk_size` between `min_chunk_size` and `max_chunk_size` from the configuration.
+            *   Returns the `new_params` dictionary.
+        *   `self.config.update(new_params)`: Updates the configuration with the new parameters.
+        *   `self.chunker.update_model(self._calc_reward(metrics))`:
+            *   `reward = ...`: Calculates a reward based on the metrics:
+                *   `metrics["recall"] * weights["recall"]`: Weighted recall.
+                *   `- metrics["memory"] / scale * weights["memory"]`: Weighted (negative) memory usage.
+                *   `- metrics["time_per_job"] * weights["time"]`: Weighted (negative) processing time.
+            *   Updates the reward history (`self.reward_history`).
+            *   If the reward history has at least 10 elements:
+                *   Calculates the standard deviation of the rewards.
+                *   Adjusts the learning rate (`self.learning_rate`) based on the standard deviation:
+                    *   If the standard deviation is below `reward_std_low`, decreases the learning rate (to stabilize learning).
+                    *   If the standard deviation is above `reward_std_high`, increases the learning rate (to adapt to changes).
+                *   Resets the learning rate to the base value if it becomes too small.
+            *   Updates the Q-table (`self.q_table`) using the calculated reward and the learning rate.  This is a standard Q-learning update rule.
+            *   Updates the timestamps for the visited states.
+    *   **3.9.3. Output Data of this Step:**
+        *   `metrics`: A dictionary containing the calculated metrics (recall, memory, time_per_job).
+        *   The `self.config` dictionary is updated with potentially new values for `chunk_size` and `pos_processing`.
+        *   The `self.chunker.q_table` is updated.
+    *   **3.9.4. Storage of Intermediate Results:**
+        *   The updated configuration is stored in the `self.config` attribute of the `OptimizedATS` object.
+        *   The Q-table is stored in the `self.chunker.q_table` attribute (an `LRUCache`).
+        *   The reward history and state history are stored in deques within the `SmartChunker` object.
+    *   **3.9.5. Libraries/Modules Used (Step 9):** `time`, `psutil`, `numpy`, `logging`, `collections` (for `deque`).
+    *   **3.9.6. Computational Complexity:**
+        *   **Metrics Calculation (`_calc_metrics`):** O(s), where s is the number of unique keywords in the `summary_chunk` (for calculating recall). The other calculations (time per job, memory usage) are O(1).
+        *   **Parameter Tuning (`tune_parameters`):** O(1).
+        *   **Model Update (`update_model`):** The complexity depends on the size of the Q-table and the length of the state history, but it's generally fast because the Q-table is implemented using an `LRUCache` (O(1) average access time).
+
+*   **Step 10: Iteration and Garbage Collection**
+
+    *   **3.10.1. Input Data for this Step:** None (control flow).
+    *   **3.10.2. Operations Performed:**
+        *   The script continues to iterate through the remaining chunks of job descriptions (outer loop in `analyze_jobs`), repeating Steps 6-9 for each chunk.
+        *   `gc.collect()`: After processing all chunks, explicitly calls the garbage collector to release any unreferenced memory.
+    *   **3.10.3. Output Data of this Step:** None.
+    *   **3.10.4. Storage of Intermediate Results:** N/A
+    *   **3.10.5. Libraries/Modules Used (Step 10):** `gc`.
+    *   **3.10.6. Computational Complexity:** N/A (for the loop itself). The complexity of `gc.collect()` depends on the amount of garbage to be collected.
+
+*   **Step 11: Loading and Aggregating Intermediate Results**
+
+    *   **3.11.1. Input Data for this Step:** The intermediate files (summary and details files for each batch) stored in the `working_dir`.
+    *   **3.11.2. Operations Performed:**
+        *   Determines the number of batches (`batch_count`) by checking for the existence of intermediate files.
+        *   `analyzer._verify_intermediate_checksums()`:
+            *   Checks if the checksum manifest file (`self.checksum_manifest_path`) exists. If not, logs a warning and returns (or raises an exception, depending on the configuration).
+            *   Loads the checksums from the manifest file using `srsly.read_jsonl`.
+            *   Iterates through the stored checksums.
+            *   For each file:
+                *   Checks if the file exists. If not, logs an error and raises a `DataIntegrityError`.
+                *   Calculates the checksum of the file using `self._calculate_file_checksum`.
+                *   Compares the calculated checksum with the stored checksum. If they don't match, logs an error and raises a `DataIntegrityError`.
+                *   If the checksums match, logs a message indicating that the checksum has been verified.
+            *   If all checksums are verified, logs a message indicating success.
+        *   `loaded_results_generator = analyzer._load_all_intermediate(batch_count)`:
+            *   Determines the file format and suffix based on the configuration.
+            *   Iterates through the batch indices (from 0 to `batch_count` - 1).
+            *   For each batch:
+                *   Constructs the file paths for the summary and details files.
+                *   Checks if both files exist.
+                *   If both files exist:
+                    * Checks the file sizes. If either file is empty, it logs a warning. If `strict_mode` is enabled, it raises a `DataIntegrityError`.
+                    *   Based on the `format_type`:
+                        *   **"feather":** Reads the files using `pd.read_feather`.
+                        *   **"jsonl":** Reads the files using `srsly.read_jsonl` and converts the result to a Pandas DataFrame.
+                        *   **"json":** Reads the files using `srsly.read_json` and converts the result to a Pandas DataFrame.
+                    *   Applies consistent data types to columns.
+                    *   `yield summary, details`: Yields the loaded DataFrames.
+                *   If either file is missing: Logs a warning. If `strict_mode` is `True`, it raises a `FileNotFoundError`.
+                * If any errors occur during file reading, it logs an error and yields empty dataframes.
+        *   `final_summary, final_details = analyzer._aggregate_results(loaded_results_generator)`:
+            *   Initializes a `defaultdict` (`summary_agg`) to store aggregated summary statistics. The default factory is a lambda function that returns a dictionary with initial values for "total", "count", and "jobs".
+            *   Initializes an empty list (`details_list`) to store the detailed results.
+            *   Iterates through the `loaded_results_generator` (which yields tuples of DataFrames).
+            *   For each `(summary_chunk, detail_chunk)`:
+                *   Checks if either DataFrame is empty. If so, logs a warning and continues to the next iteration.
+                *   Iterates through the rows of the `summary_chunk` DataFrame using `summary_chunk.iterrows()`.
+                *   For each keyword and row:
+                    *   Extracts the "Total_Score" and "Job_Count" values, converting them to float and int, respectively.  Handles potential `ValueError` or `TypeError` exceptions, logging an error and skipping the row if necessary.
+                    *   Updates the `summary_agg` dictionary:
+                        *   Adds the `total_score` to the "total" for the keyword.
+                        *   Adds the `job_count` to the "count" for the keyword.
+                        *   Updates the "jobs" set for the keyword with the job titles from the `detail_chunk` DataFrame.
+                *   Extends the `details_list` with the records from the `detail_chunk` DataFrame (converted to a list of dictionaries using `detail_chunk.to_dict("records")`).
+                *   Releases memory by deleting `summary_chunk` and `detail_chunk`.
+            *   Creates the final `summary_df` DataFrame from the aggregated data in `summary_agg`:
+                *   Uses `pd.DataFrame.from_dict` with `orient="index"` to create the DataFrame.
+                *   Calculates the "Avg_Score" by dividing "Total_Score" by "Job_Count" (handling potential division by zero).
+                *   Sorts the DataFrame by "Total_Score" in descending order.
+            *   Creates the final `details_df` DataFrame from the `details_list`.
+            *   Returns the `summary_df` and `details_df` DataFrames.
+    *   **3.11.3. Output Data of this Step:** Two Pandas DataFrames:
+        *   `final_summary`: The aggregated summary statistics for all keywords across all batches.
+        *   `final_details`: The detailed keyword scores and related information for all jobs across all batches.
+    *   **3.11.4. Storage of Intermediate Results:** The loaded and aggregated DataFrames are stored in memory.
+    *   **3.11.5. Libraries/Modules Used (Step 11):** `pathlib`, `srsly`, `pyarrow.feather`, `pandas`, `collections` (for `defaultdict`), `logging`, `xxhash`.
+    *   **3.11.6. Computational Complexity:**
+        *   **Checksum Verification (`_verify_intermediate_checksums`):** O(b), where b is the number of batches (and thus the number of intermediate files).  The checksum calculation for each file is relatively fast.
+        *   **Loading Intermediate Results (`_load_all_intermediate`):** I/O bound. The complexity depends on the number of batches, the size of the intermediate files, and the chosen file format.
+        *   **Aggregating Results (`_aggregate_results`):** O(n), where n is the total number of rows in all intermediate detail DataFrames.  The aggregation process involves iterating through the DataFrames and updating the `summary_agg` dictionary, which has O(1) average access time.
+
+**5. Final Output Stage:**
+
+*   **5.1. Storage Location:** The final results are saved to an Excel file specified by the `-o` or `--output` command-line argument (default: `results.xlsx`). The script checks available disk space before saving.
+*   **5.2. Output Format:** The output is an Excel file (`.xlsx`) containing two sheets:
+    *   **"Summary":** This sheet contains the `final_summary` DataFrame. The columns are likely "Total_Score", "Avg_Score", and "Job_Count", with the "Keyword" as the index.
+    *   **"Detailed Scores":** This sheet contains the `final_details` DataFrame. The columns are likely "Keyword", "Job Title", "Score", "TF-IDF", "Frequency", "Category", and "In Whitelist".
+*   **5.3. Purpose of Output:** The output provides a comprehensive report of the keyword analysis, suitable for:
+    *   Identifying the most important skills and requirements for a set of job descriptions.
+    *   Comparing the skills required for different roles.
+    *   Analyzing trends in job requirements.
+    *   Potentially informing the creation of targeted resumes or cover letters.
+*   **5.4. Libraries/Modules Used (Output Stage):**
+    *   `pandas`: The `ExcelWriter` class is used to write the DataFrames to an Excel file. This likely uses either `openpyxl` or `xlsxwriter` as the underlying engine (depending on what's installed).
+    *   `logging`: Used for logging messages about the save operation.
+    *   `shutil`: Used for checking disk space (`shutil.disk_usage`).
+    * `pathlib`: Used for creating path to output file.
