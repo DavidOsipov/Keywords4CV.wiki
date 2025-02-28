@@ -2,4 +2,4 @@
 - [Home](Home)
 - [Description of version 2](Description-of-version-2)
 - **Archive**
-  - [Description of version 10.01](Archive/Description-of-version-1)
+  - [Description v. 0.1](Detailed description on how Keywords4CV 0.1 works)
