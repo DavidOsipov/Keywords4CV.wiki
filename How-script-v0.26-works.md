@@ -153,7 +153,7 @@ The script follows a modular architecture, with distinct components responsible 
 
 **3.1.1. Purpose:**
 
-This module is the gatekeeper for the configuration. It ensures that the `config.yaml.truncated.txt` file (or any file specified with the `-c` flag) is valid *before* the main script attempts to use it. This prevents cryptic errors later on.
+This module is the gatekeeper for the configuration. It ensures that the `config.yaml` file (or any file specified with the `-c` flag) is valid *before* the main script attempts to use it. This prevents cryptic errors later on.
 
 **3.1.2. Key Classes and Functions:**
 
